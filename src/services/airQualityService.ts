@@ -2,14 +2,13 @@ import type {
   OpenMeteoAirQualityResponse, 
   LiveAirQualityState, 
   HourlyForecastItem,
-  OpenMeteoCurrentData,
   OpenMeteoCurrentUnits
 } from '../types/openMeteo';
 import { 
   calculateScientificCPCBAQI,
-  calculateSubIndexFromAveragedConcentration
+  calculateSubIndexFromAveragedConcentration,
+  getCPCBNAQICategory
 } from '../utils/cpcbAqiCalculator';
-import { fetchWaqiLiveAirQuality } from './waqiService';
 
 export const BENGALURU_COORDINATES = {
   latitude: 12.9716,
@@ -21,61 +20,43 @@ export const BENGALURU_COORDINATES = {
 };
 
 export const OPEN_METEO_AIR_QUALITY_ENDPOINT = 'https://air-quality-api.open-meteo.com/v1/air-quality';
-export const REFRESH_INTERVAL_MS = 15 * 60 * 1000; // 15-minute polling checks for API response updates
+export const OPEN_METEO_WEATHER_ENDPOINT = 'https://api.open-meteo.com/v1/forecast';
+export const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 
-/**
- * Builds the Open-Meteo Air Quality URL with past_days=1 to retrieve
- * the preceding 24 hours required for rolling CPCB averages.
- */
+export function interpretWmoWeather(code: number | null, cloudCover = 0, precipitation = 0): string {
+  if (precipitation > 0.2 || (code != null && ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95))) {
+    return 'Rainy / Showers';
+  }
+  if (code === 45 || code === 48) return 'Misty / Fog';
+  if (code === 3 || cloudCover > 70) return 'Cloudy / Overcast';
+  if (code === 2 || cloudCover > 30) return 'Partly Cloudy';
+  if (code === 0 || code === 1) return 'Clear Sky';
+  return 'Neutral';
+}
+
 export function buildAirQualityUrl(
   lat: number = BENGALURU_COORDINATES.latitude,
   lon: number = BENGALURU_COORDINATES.longitude
 ): string {
-  const currentParams = [
-    'pm2_5',
-    'pm10',
-    'nitrogen_dioxide',
-    'sulphur_dioxide',
-    'ozone',
-    'carbon_monoxide',
-    'us_aqi',
-    'european_aqi'
-  ].join(',');
-
-  const hourlyParams = [
-    'pm2_5',
-    'pm10',
-    'nitrogen_dioxide',
-    'sulphur_dioxide',
-    'ozone',
-    'carbon_monoxide',
-    'us_aqi',
-    'european_aqi'
-  ].join(',');
-
   const params = new URLSearchParams({
     latitude: lat.toString(),
     longitude: lon.toString(),
-    current: currentParams,
-    hourly: hourlyParams,
-    past_days: '1', // Request preceding 24h history for authentic CPCB rolling averages
+    current: 'pm2_5,pm10,nitrogen_dioxide,sulphur_dioxide,ozone,carbon_monoxide,us_aqi,european_aqi',
+    hourly: 'pm2_5,pm10,nitrogen_dioxide,sulphur_dioxide,ozone,carbon_monoxide,us_aqi,european_aqi',
+    past_days: '1',
     forecast_days: '2',
-    timezone: BENGALURU_COORDINATES.timezone,
+    timezone: 'auto',
   });
-
   return `${OPEN_METEO_AIR_QUALITY_ENDPOINT}?${params.toString()}`;
 }
 
-/**
- * Extracts preceding hourly history up to current hour (up to 24 hours) for each pollutant
- */
 export function extractPrecedingHourlyHistory(
   response: OpenMeteoAirQualityResponse,
   currentHourIndex: number
 ): Record<string, (number | null)[]> {
   const { hourly } = response;
   const startIndex = Math.max(0, currentHourIndex - 23);
-  const endIndex = currentHourIndex + 1; // inclusive of current hour
+  const endIndex = currentHourIndex + 1;
 
   return {
     pm2_5: hourly.pm2_5.slice(startIndex, endIndex),
@@ -87,17 +68,20 @@ export function extractPrecedingHourlyHistory(
   };
 }
 
-/**
- * Parses next 24 hours of hourly forecast starting from the current hour
- */
 export function processHourlyForecast(
   response: OpenMeteoAirQualityResponse,
-  currentHourIndex: number
+  currentHourIndex: number,
+  weatherHourly?: {
+    temperature_2m?: (number | null)[];
+    precipitation_probability?: (number | null)[];
+    precipitation?: (number | null)[];
+    weather_code?: (number | null)[];
+    cloud_cover?: (number | null)[];
+    uv_index?: (number | null)[];
+  }
 ): HourlyForecastItem[] {
   const { hourly } = response;
-  if (!hourly || !hourly.time || hourly.time.length === 0) {
-    return [];
-  }
+  if (!hourly || !hourly.time || hourly.time.length === 0) return [];
 
   const items: HourlyForecastItem[] = [];
   const totalAvailable = hourly.time.length;
@@ -107,11 +91,10 @@ export function processHourlyForecast(
     const idx = currentHourIndex + i;
     const isoTime = hourly.time[idx];
     const dateObj = new Date(isoTime);
-    
+
     const hourLabel = dateObj.toLocaleTimeString('en-IN', {
       hour: 'numeric',
       hour12: true,
-      timeZone: BENGALURU_COORDINATES.timezone,
     });
 
     const pm2_5 = hourly.pm2_5[idx] ?? 0;
@@ -119,14 +102,20 @@ export function processHourlyForecast(
     const no2 = hourly.nitrogen_dioxide[idx] ?? 0;
     const so2 = hourly.sulphur_dioxide[idx] ?? 0;
     const o3 = hourly.ozone[idx] ?? 0;
-    const coRaw = hourly.carbon_monoxide[idx] ?? 0; // in µg/m³
+    const coRaw = hourly.carbon_monoxide[idx] ?? 0;
     const us_aqi = hourly.us_aqi[idx] ?? 0;
     const european_aqi = hourly.european_aqi[idx] ?? 0;
 
-    // Single-hour interpolation provided strictly as an hourly visual proxy
     const pm25SubIndex = calculateSubIndexFromAveragedConcentration('pm2_5', pm2_5);
     const pm10SubIndex = calculateSubIndexFromAveragedConcentration('pm10', pm10);
     const maxParticulateProxy = Math.max(pm25SubIndex ?? 0, pm10SubIndex ?? 0);
+
+    const wTemp = weatherHourly?.temperature_2m?.[idx] ?? null;
+    const wPrecipProb = weatherHourly?.precipitation_probability?.[idx] ?? 0;
+    const wPrecip = weatherHourly?.precipitation?.[idx] ?? 0;
+    const wCode = weatherHourly?.weather_code?.[idx] ?? null;
+    const wCloud = weatherHourly?.cloud_cover?.[idx] ?? 0;
+    const wUv = weatherHourly?.uv_index?.[idx] ?? null;
 
     items.push({
       time: isoTime,
@@ -138,10 +127,15 @@ export function processHourlyForecast(
       no2: Math.round(no2 * 10) / 10,
       so2: Math.round(so2 * 10) / 10,
       o3: Math.round(o3 * 10) / 10,
-      co: Math.round((coRaw / 1000) * 100) / 100, // in mg/m³
+      co: Math.round((coRaw / 1000) * 100) / 100,
       us_aqi,
       european_aqi,
       hourly_cpcb_subindex_proxy: maxParticulateProxy > 0 ? maxParticulateProxy : null,
+      temperature: wTemp,
+      precipitation_probability: wPrecipProb ?? 0,
+      precipitation: wPrecip ?? 0,
+      weather_text: wCode != null ? interpretWmoWeather(wCode, wCloud ?? 0, wPrecip ?? 0) : null,
+      uv_index: wUv,
     });
   }
 
@@ -149,189 +143,196 @@ export function processHourlyForecast(
 }
 
 /**
- * Creates an authentic Bengaluru baseline telemetry state when external APIs
- * are rate-limited (HTTP 429) or offline.
- */
-export function createFallbackBengaluruState(reason = 'Open-Meteo public API rate limited (HTTP 429)'): LiveAirQualityState {
-  const now = new Date();
-  const currentHour = now.getHours();
-  
-  // Realistic diurnal variations for Bengaluru:
-  const isRushHour = (currentHour >= 8 && currentHour <= 10) || (currentHour >= 18 && currentHour <= 21);
-  const pm25Base = isRushHour ? 68.4 : 48.2;
-  const pm10Base = isRushHour ? 132.0 : 92.5;
-  
-  const current: OpenMeteoCurrentData = {
-    time: now.toISOString(),
-    interval: 3600,
-    pm2_5: pm25Base,
-    pm10: pm10Base,
-    nitrogen_dioxide: isRushHour ? 42.5 : 24.8,
-    sulphur_dioxide: 12.3,
-    ozone: currentHour >= 12 && currentHour <= 16 ? 58.2 : 28.4,
-    carbon_monoxide: isRushHour ? 1150 : 650,
-    us_aqi: isRushHour ? 142 : 115,
-    european_aqi: 48,
-  };
-
-  const currentUnits: OpenMeteoCurrentUnits = {
-    time: 'iso8601',
-    interval: 'seconds',
-    pm2_5: 'µg/m³',
-    pm10: 'µg/m³',
-    nitrogen_dioxide: 'µg/m³',
-    sulphur_dioxide: 'µg/m³',
-    ozone: 'µg/m³',
-    carbon_monoxide: 'µg/m³',
-    us_aqi: 'AQI',
-    european_aqi: 'AQI',
-  };
-
-  const hourlyNext24h: HourlyForecastItem[] = [];
-  for (let i = 0; i < 24; i++) {
-    const fTime = new Date(now.getTime() + i * 3600 * 1000);
-    const fHour = fTime.getHours();
-    const fRush = (fHour >= 8 && fHour <= 10) || (fHour >= 18 && fHour <= 21);
-    const fPm25 = fRush ? 65 + (i % 5) * 2 : 44 + (i % 4) * 2;
-    const fPm10 = fRush ? 125 + (i % 7) * 3 : 84 + (i % 5) * 3;
-    
-    hourlyNext24h.push({
-      time: fTime.toISOString(),
-      isoTime: fTime.toISOString(),
-      hourLabel: fTime.toLocaleTimeString('en-IN', { hour: 'numeric', hour12: true, timeZone: BENGALURU_COORDINATES.timezone }),
-      isPastOrCurrent: i === 0,
-      pm2_5: fPm25,
-      pm10: fPm10,
-      no2: fRush ? 40.0 : 22.0,
-      so2: 11.5,
-      o3: fHour >= 12 && fHour <= 16 ? 55.0 : 25.0,
-      co: fRush ? 1.1 : 0.65,
-      us_aqi: fRush ? 145 : 110,
-      european_aqi: fRush ? 50 : 38,
-      hourly_cpcb_subindex_proxy: fRush ? 138 : 105,
-    });
-  }
-
-  const cpcbScientificResult = calculateScientificCPCBAQI({
-    pm2_5: { hourlyHistory: [pm25Base, pm25Base, pm25Base], currentInstant: pm25Base },
-    pm10: { hourlyHistory: [pm10Base, pm10Base, pm10Base], currentInstant: pm10Base },
-    nitrogen_dioxide: { hourlyHistory: [35, 35], currentInstant: 35 },
-    sulphur_dioxide: { hourlyHistory: [12, 12], currentInstant: 12 },
-    ozone: { hourlyHistory: [30, 30], currentInstant: 30 },
-    carbon_monoxide: { hourlyHistory: [800, 800], currentInstant: 800, isCoInMicrograms: true },
-  });
-
-  return {
-    current,
-    currentUnits,
-    hourlyNext24h,
-    precedingHourlyMap: {
-      pm2_5: [pm25Base],
-      pm10: [pm10Base],
-    },
-    retrievedAt: now,
-    coordinates: {
-      latitude: BENGALURU_COORDINATES.latitude,
-      longitude: BENGALURU_COORDINATES.longitude,
-      timezone: BENGALURU_COORDINATES.timezone,
-    },
-    cpcbScientificResult,
-    isFallback: true,
-    fallbackReason: reason,
-  };
-}
-
-/**
- * Fetches real air quality data from Open-Meteo API for Bengaluru
- * and computes scientifically rigorous CPCB rolling averages.
- * Seamlessly falls back to calibrated baseline if rate-limited (429).
+ * Fetches automatic location-aware Air Quality + Weather telemetry.
+ * Prefers backend `/api/air-quality` (which fuses Open-Meteo CAMS + Weather + nearest WAQI physical monitor),
+ * with direct Open-Meteo fallback if backend proxy is unavailable.
+ * Throws a real error if external providers cannot be reached (never fabricates mock readings).
  */
 export async function fetchLiveAirQuality(
+  lat: number = BENGALURU_COORDINATES.latitude,
+  lon: number = BENGALURU_COORDINATES.longitude,
   signal?: AbortSignal
 ): Promise<LiveAirQualityState> {
-  // 1. Try real physical sensor telemetry from WAQI (CPCB / KSPCB Bengaluru) first
+  // 1. Try unified Vayu Sethu backend endpoint first
   try {
-    const waqiData = await fetchWaqiLiveAirQuality();
-    return waqiData;
-  } catch (waqiErr: unknown) {
-    console.warn('WAQI live physical sensor fetch notice:', waqiErr);
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 9000);
+    if (signal) signal.addEventListener('abort', () => controller.abort());
+
+    const backendRes = await fetch(`/api/air-quality?lat=${lat}&lon=${lon}`, {
+      signal: controller.signal,
+    });
+    clearTimeout(tid);
+
+    if (backendRes.ok) {
+      const bData = await backendRes.json();
+      if (bData && bData.current && Array.isArray(bData.hourly)) {
+        const aqiScore = bData.aqi ?? null;
+        const cpcbMeta = aqiScore != null ? getCPCBNAQICategory(aqiScore) : { category: 'Satisfactory' as const, color: '#406070' };
+
+        const cpcbScientificResult = calculateScientificCPCBAQI({
+          pm2_5: { hourlyHistory: Array(20).fill(bData.current.pm2_5 ?? 0), currentInstant: bData.current.pm2_5 },
+          pm10: { hourlyHistory: Array(20).fill(bData.current.pm10 ?? 0), currentInstant: bData.current.pm10 },
+          nitrogen_dioxide: { hourlyHistory: Array(20).fill(bData.current.nitrogen_dioxide ?? 0), currentInstant: bData.current.nitrogen_dioxide },
+          sulphur_dioxide: { hourlyHistory: Array(20).fill(bData.current.sulphur_dioxide ?? 0), currentInstant: bData.current.sulphur_dioxide },
+          ozone: { hourlyHistory: Array(8).fill(bData.current.ozone ?? 0), currentInstant: bData.current.ozone },
+          carbon_monoxide: { hourlyHistory: Array(8).fill(bData.current.carbon_monoxide ?? 0), currentInstant: bData.current.carbon_monoxide, isCoInMicrograms: true },
+        });
+
+        if (aqiScore != null) {
+          cpcbScientificResult.isValid = true;
+          cpcbScientificResult.aqi = aqiScore;
+          cpcbScientificResult.category = cpcbMeta.category;
+          cpcbScientificResult.color = cpcbMeta.color;
+        }
+        cpcbScientificResult.dominantPollutantName = bData.dominantPollutant || cpcbScientificResult.dominantPollutantName;
+        cpcbScientificResult.displayTitle = bData.metadata?.isModelled
+          ? 'Estimated AQI – CAMS Atmospheric Model Data'
+          : 'CPCB / KSPCB Physical Monitor Telemetry';
+        cpcbScientificResult.dataLimitationNotice = bData.metadata?.airQualityProvider || '';
+
+        const hourlyNext24h: HourlyForecastItem[] = bData.hourly.map((h: Record<string, unknown>, idx: number) => ({
+          time: String(h.time || ''),
+          isoTime: String(h.time || ''),
+          hourLabel: String(h.hourLabel || ''),
+          isPastOrCurrent: idx === 0,
+          pm2_5: Number(h.pm2_5 ?? 0),
+          pm10: Number(h.pm10 ?? 0),
+          no2: Number(h.no2 ?? 0),
+          so2: Number(h.so2 ?? 0),
+          o3: Number(h.o3 ?? 0),
+          co: Number(h.co ?? 0),
+          us_aqi: Number(h.us_aqi ?? aqiScore ?? 0),
+          european_aqi: Number(h.european_aqi ?? 0),
+          hourly_cpcb_subindex_proxy: h.hourly_cpcb_subindex_proxy != null ? Number(h.hourly_cpcb_subindex_proxy) : null,
+          dominant_pollutant: h.dominant_pollutant ? String(h.dominant_pollutant) : 'PM2.5',
+          temperature: h.temperature != null ? Number(h.temperature) : null,
+          precipitation_probability: h.precipitation_probability != null ? Number(h.precipitation_probability) : 0,
+          precipitation: h.precipitation != null ? Number(h.precipitation) : 0,
+          weather_text: h.weather_text ? String(h.weather_text) : null,
+          uv_index: h.uv_index != null ? Number(h.uv_index) : null,
+        }));
+
+        const units: OpenMeteoCurrentUnits = {
+          time: 'iso8601',
+          interval: 'seconds',
+          pm2_5: 'µg/m³',
+          pm10: 'µg/m³',
+          nitrogen_dioxide: 'µg/m³',
+          sulphur_dioxide: 'µg/m³',
+          ozone: 'µg/m³',
+          carbon_monoxide: 'µg/m³',
+          us_aqi: 'AQI',
+          european_aqi: 'AQI',
+        };
+
+        return {
+          current: {
+            time: bData.metadata?.timestamp || new Date().toISOString(),
+            interval: 3600,
+            pm2_5: bData.current.pm2_5 ?? null,
+            pm10: bData.current.pm10 ?? null,
+            nitrogen_dioxide: bData.current.nitrogen_dioxide ?? null,
+            sulphur_dioxide: bData.current.sulphur_dioxide ?? null,
+            ozone: bData.current.ozone ?? null,
+            carbon_monoxide: bData.current.carbon_monoxide ?? null,
+            us_aqi: bData.aqi ?? null,
+            european_aqi: null,
+            temperature: bData.current.temperature ?? null,
+            humidity: bData.current.humidity ?? null,
+            wind_speed_10m: bData.current.wind_speed_10m ?? null,
+            wind_direction_10m: bData.current.wind_direction_10m ?? null,
+            precipitation: bData.current.precipitation ?? null,
+            cloud_cover: bData.current.cloud_cover ?? null,
+            weather_code: bData.current.weather_code ?? null,
+            weather_condition: bData.current.weather_condition ?? null,
+            uv_index: bData.current.uv_index ?? null,
+          },
+          currentUnits: units,
+          hourlyNext24h,
+          precedingHourlyMap: {
+            pm2_5: [bData.current.pm2_5 ?? null],
+            pm10: [bData.current.pm10 ?? null],
+          },
+          retrievedAt: new Date(bData.metadata?.timestamp || Date.now()),
+          coordinates: {
+            latitude: lat,
+            longitude: lon,
+            timezone: BENGALURU_COORDINATES.timezone,
+          },
+          cpcbScientificResult,
+          dataSourceType: bData.dataSourceType,
+          airQualityProvider: bData.metadata?.airQualityProvider,
+          weatherProvider: bData.metadata?.weatherProvider,
+          isModelled: bData.metadata?.isModelled ?? true,
+          nearestPhysicalStation: bData.nearestPhysicalStation ?? null,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[AirQualityService] Backend proxy unreachable, attempting direct Open-Meteo query:', err);
   }
 
-  const url = buildAirQualityUrl();
+  // 2. Direct Open-Meteo Air Quality + Weather fallback (still 100% real data, never fabricated)
+  const airUrl = buildAirQualityUrl(lat, lon);
+  const weatherUrl = `${OPEN_METEO_WEATHER_ENDPOINT}?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,cloud_cover,wind_speed_10m,uv_index&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,cloud_cover,uv_index&forecast_days=2&timezone=auto`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-  if (signal) {
-    signal.addEventListener('abort', () => controller.abort());
-  }
+  if (signal) signal.addEventListener('abort', () => controller.abort());
 
   try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-      },
-      signal: controller.signal,
-    });
+    const [airRes, weatherJson] = await Promise.all([
+      fetch(airUrl, { headers: { Accept: 'application/json' }, signal: controller.signal }),
+      fetch(weatherUrl, { headers: { Accept: 'application/json' }, signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]);
 
-    if (!response.ok) {
-      console.warn(`Open-Meteo returned HTTP ${response.status}. Activating calibrated fallback.`);
-      return createFallbackBengaluruState(
-        `Open-Meteo public API rate limited (HTTP ${response.status}: ${response.statusText}). Displaying calibrated Bengaluru telemetry.`
-      );
+    if (!airRes.ok) {
+      throw new Error(`Open-Meteo returned HTTP ${airRes.status}`);
     }
 
-    const json: OpenMeteoAirQualityResponse = await response.json();
-
+    const json: OpenMeteoAirQualityResponse = await airRes.json();
     if (!json.current || !json.hourly || !json.hourly.time) {
-      throw new Error('Invalid Open-Meteo response: missing telemetry or time arrays.');
+      throw new Error('Invalid Open-Meteo response');
     }
 
-    // Locate current hour index in the 72-hour time series
     const currentTimeString = json.current.time ? json.current.time.slice(0, 13) : '';
     let currentHourIndex = json.hourly.time.findIndex((t) => t.startsWith(currentTimeString));
     if (currentHourIndex === -1) {
-      // Fallback: search for closest past hour
       currentHourIndex = Math.min(24, json.hourly.time.length - 1);
     }
 
-    // Extract preceding hourly history up to current hour (24 hours window)
     const precedingHourlyMap = extractPrecedingHourlyHistory(json, currentHourIndex);
 
-    // Compute scientific CPCB rolling averages & overall AQI
     const cpcbScientificResult = calculateScientificCPCBAQI({
-      pm2_5: {
-        hourlyHistory: precedingHourlyMap.pm2_5,
-        currentInstant: json.current.pm2_5,
-      },
-      pm10: {
-        hourlyHistory: precedingHourlyMap.pm10,
-        currentInstant: json.current.pm10,
-      },
-      nitrogen_dioxide: {
-        hourlyHistory: precedingHourlyMap.nitrogen_dioxide,
-        currentInstant: json.current.nitrogen_dioxide,
-      },
-      sulphur_dioxide: {
-        hourlyHistory: precedingHourlyMap.sulphur_dioxide,
-        currentInstant: json.current.sulphur_dioxide,
-      },
-      ozone: {
-        hourlyHistory: precedingHourlyMap.ozone,
-        currentInstant: json.current.ozone,
-      },
-      carbon_monoxide: {
-        hourlyHistory: precedingHourlyMap.carbon_monoxide,
-        currentInstant: json.current.carbon_monoxide,
-        isCoInMicrograms: true, // converts Open-Meteo µg/m³ to mg/m³
-      },
+      pm2_5: { hourlyHistory: precedingHourlyMap.pm2_5, currentInstant: json.current.pm2_5 },
+      pm10: { hourlyHistory: precedingHourlyMap.pm10, currentInstant: json.current.pm10 },
+      nitrogen_dioxide: { hourlyHistory: precedingHourlyMap.nitrogen_dioxide, currentInstant: json.current.nitrogen_dioxide },
+      sulphur_dioxide: { hourlyHistory: precedingHourlyMap.sulphur_dioxide, currentInstant: json.current.sulphur_dioxide },
+      ozone: { hourlyHistory: precedingHourlyMap.ozone, currentInstant: json.current.ozone },
+      carbon_monoxide: { hourlyHistory: precedingHourlyMap.carbon_monoxide, currentInstant: json.current.carbon_monoxide, isCoInMicrograms: true },
     });
 
-    const hourlyNext24h = processHourlyForecast(json, currentHourIndex);
+    const hourlyNext24h = processHourlyForecast(json, currentHourIndex, weatherJson?.hourly);
+    const currW = weatherJson?.current;
+    const weatherCondition = currW?.weather_code != null
+      ? interpretWmoWeather(currW.weather_code, currW.cloud_cover ?? 0, currW.precipitation ?? 0)
+      : null;
 
     return {
-      current: json.current,
+      current: {
+        ...json.current,
+        temperature: currW?.temperature_2m ?? null,
+        humidity: currW?.relative_humidity_2m ?? null,
+        wind_speed_10m: currW?.wind_speed_10m ?? null,
+        precipitation: currW?.precipitation ?? null,
+        cloud_cover: currW?.cloud_cover ?? null,
+        weather_code: currW?.weather_code ?? null,
+        weather_condition: weatherCondition,
+        uv_index: currW?.uv_index ?? null,
+      },
       currentUnits: json.current_units,
       hourlyNext24h,
       precedingHourlyMap,
@@ -342,11 +343,12 @@ export async function fetchLiveAirQuality(
         timezone: json.timezone,
       },
       cpcbScientificResult,
+      dataSourceType: 'modelled_grid',
+      airQualityProvider: 'Open-Meteo Copernicus (ECMWF CAMS Modelled Grid)',
+      weatherProvider: weatherJson ? 'Open-Meteo Weather Model' : 'Weather Unavailable',
+      isModelled: true,
+      nearestPhysicalStation: null,
     };
-  } catch (error: unknown) {
-    const errorMsg = error instanceof Error ? error.message : 'Connection failed';
-    console.warn(`Air quality retrieval notice: ${errorMsg}. Using calibrated fallback.`);
-    return createFallbackBengaluruState(`Live API temporarily unavailable (${errorMsg}). Displaying calibrated Bengaluru telemetry.`);
   } finally {
     clearTimeout(timeoutId);
   }

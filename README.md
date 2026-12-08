@@ -1,70 +1,33 @@
-# Vayu Sethu – AI 🍃
-> **AI-Powered Urban Air Quality Monitoring & Environmental Intelligence Platform (Bengaluru, India)**
+# Vayu Sethu — Environmental Intelligence Companion
 
-**Vayu Sethu** is a next-generation environmental intelligence platform engineered for real-time air quality tracking, predictive atmospheric modeling, and personalized respiratory health guidance for Bengaluru, India. 
-
-Bridging the gap between physical IoT monitoring and actionable citizen intelligence, Vayu Sethu combines official ground-station telemetry with the cognitive power of **Google Gemini AI**.
+Vayu Sethu is a weather-responsive air quality monitoring, place discovery, clean-air route comparison, health readiness, and smart preparation platform.
 
 ---
 
-## 🌟 Key Platform Modules
+## Core Modules
 
-1. **Executive Overview**:
-   - City-wide aggregated National Air Quality Index (NAQI) with CPCB classification.
-   - Hotspot vs. Haven comparisons (e.g. Silk Board Junction vs. Lalbagh Botanical Gardens).
-   - Core telemetry indicators ($\text{PM}_{2.5}$, $\text{PM}_{10}$, $\text{NO}_2$, $\text{SO}_2$, $\text{CO}$, $\text{O}_3$, temperature, humidity) benchmarked against WHO 24h limits.
-   - International multi-scale comparison (US EPA AQI & European EAQI).
-
-2. **Spatial Grid & Hotspots**:
-   - High-performance Leaflet geospatial map displaying real-time CPCB / KSPCB physical ground stations across Bengaluru corridors (Silk Board, Peenya, Hebbal, BTM, Jayanagar).
-   - Real-time station search, filtering, and instant sensor breakdown.
-
-3. **Smart Clean-Air Route Optimizer**:
-   - Micro-corridor navigation planner for **walking / jogging** and **cycling commutes**.
-   - Compares standard high-exposure arterial routes against tree-canopied eco-routes.
-   - Calculates exact $\mu\text{g}$ particulate inhalation dose savings (typically **48% to 54% less pollution inhalation**).
-   - Interactive dual-polyline route map with Gemini AI Commute Briefing.
-
-4. **Crowdsourced Visual Sky & Haze Map**:
-   - Citizen science portal allowing users to upload or capture photos of the Bengaluru skyline.
-   - **Gemini Multimodal Computer Vision** analyzes optical contrast loss, Rayleigh vs. Mie aerosol scattering, and horizon obscurity to estimate visual AQI and $\text{PM}_{2.5}$ loading.
-   - Fused interactive community observation heatmap across Bengaluru.
-
-5. **Public Health & Respiratory Advisory**:
-   - Dynamic clinical exposure precautions tailored to current particulate indices.
-   - Targeted advice profiles for:
-     - General Public
-     - Sensitive Respiratory Patients (Asthma, COPD)
-     - Children & Seniors
-     - Outdoor Athletes & Commuters
-   - Mask protocols (N95 / FFP2) and optimal ventilation time windows.
-   - Real-time **Gemini AI clinical health advisory** generator.
-
-6. **Source Apportionment & Pollution Drivers**:
-   - Interactive source attribution donut chart isolating vehicular emissions, construction dust, industrial activity, biomass burning, and winter temperature inversion.
-   - Grounded in official IISc, TERI, and CPCB urban source apportionment benchmarks.
-
-7. **Vayu-AI Copilot**:
-   - Real-time conversational AI copilot embedded in the dashboard, answering natural-language commute, health, and atmospheric questions grounded in live Bengaluru telemetry.
+- **Home (Atmospheric Overview & Vayu Guide)**: Weather-reactive backdrop (`Clear`, `Cloudy`, `Rain`, `Mist`, `Night`) powered by live telemetry, plain-English AQI guidance, optional expandable technical pollutant readings (`View details`), Saved Places quick-switcher, and an 8-step interactive **Vayu Guide** tour (`Guide me through Vayu Sethu`).
+- **Explore**: Place discovery map and search for parks, lakes, walking trails, and local places using real geocoding, paired with **Monitoring Stations** (CPCB / KSPCB ground network via WAQI) and **Sky Camera AI** citizen observations. Hand off any place directly to Routes (`Plan a route here`).
+- **Routes (Clean-Air Route Navigator)**: Compares **Cleaner**, **Balanced**, and **Fastest** road corridors using OpenStreetMap (OSRM), live station/CAMS exposure estimates, inhaled dose estimation, and destination autocomplete (Nominatim + Photon or optional Google Places).
+- **Health Advisory, 24h Forecast & Exposure History**: Activity-specific readiness (`Walking`, `Jogging`, `Running`, `Cycling`, `Commuting`, `Travel`), `"Best Time to Go"` forecast slot comparison, illustrated precautions, customizable checklist with one-click conversion to Smart Alerts, Recharts 24-hour forecast, and optional SQLite session history.
+- **Smart Alerts & Unified Checklist**: Combines personal checklist items (protected from overwrite) with optional AI preparation suggestions, backed by SQLite reminders (`data/vayusethu.db`), browser notifications, and audible in-app alarms.
+- **Vayu AI Copilot**: Conversational environmental companion grounded in active location telemetry and user preferences via Gemini AI.
 
 ---
 
-## 🛠️ Tech Stack & Architecture
+## Tech Stack
 
-- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS
-- **Mapping**: Leaflet, OpenStreetMap (OSM)
-- **Data Visualization**: Recharts (diurnal trends, source apportionment)
-- **AI Intelligence**: Google Gemini API (`@google/genai` / REST) — Vision & Language
-- **Sensor Ingestion**: Central Pollution Control Board (CPCB / KSPCB) CAAQMS via WAQI API
-- **Offline ML Workspace**: Python 3, Pandas, Requests (CAMS atmospheric training sets)
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, Leaflet, Recharts, Lucide Icons
+- **Backend & Persistence**: Express embedded in Vite (and standalone `server/index.js`), SQLite (`node:sqlite` / `server/db.js`)
+- **APIs**: WAQI (CPCB/KSPCB station feed), Open-Meteo Air Quality & Weather, OSRM, OpenStreetMap Nominatim + Photon (or Google Places), Google Gemini API
 
 ---
 
-## 🚀 Quick Start
+## Collaborator Quick Start
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/Spurthi1237/VayuSethu_AI.git
+git clone <your-github-repo-url>
 cd VayuSethu_AI
 ```
 
@@ -74,31 +37,50 @@ npm install
 ```
 
 ### 3. Configure Environment Variables
-Copy `.env.example` to `.env.local`:
+Copy `.env.example` to `.env` (`.env` is gitignored so API keys stay local):
 ```bash
-cp .env.example .env.local
+cp .env.example .env
 ```
-Add your free API keys in `.env.local`:
+Populate your keys in `.env`:
 ```env
-# Free key from Google AI Studio: https://aistudio.google.com/
-VITE_GEMINI_API_KEY=your_gemini_api_key_here
-
-# Free token from WAQI: https://aqicn.org/data-platform/token/
-VITE_WAQI_TOKEN=your_waqi_token_here
+PORT=3001
+GEMINI_API_KEY=your_gemini_api_key_here
+WAQI_TOKEN=your_waqi_token_here
+# Optional: commercial Google Places autocomplete
+GOOGLE_MAPS_API_KEY=
 ```
 
-### 4. Run Development Server
+### 4. Run Locally
 ```bash
-npm run dev -- --open
+npm run dev
 ```
-Open [http://localhost:5173/](http://localhost:5173/) in your web browser.
+Open [http://localhost:5173/](http://localhost:5173/) in your browser. Vite automatically mounts the Express API backend at `/api/*`.
 
-### 5. Build for Production
+### 5. Verify Before Pushing Changes
 ```bash
 npm run build
+npm run lint
 ```
 
 ---
 
-## 📜 License
-MIT License. Open-source for environmental intelligence and public health.
+## Collaborating on GitHub
+
+1. Pull the latest changes before starting work:
+   ```bash
+   git pull origin main
+   ```
+2. Create a feature branch:
+   ```bash
+   git checkout -b feat/your-feature-name
+   ```
+3. Commit cleanly (verify `.env` and `data/` are excluded in `git status`) and push your branch:
+   ```bash
+   git push -u origin feat/your-feature-name
+   ```
+4. Open a Pull Request into `main` on GitHub for review.
+
+---
+
+## License
+MIT License — see [LICENSE](LICENSE).

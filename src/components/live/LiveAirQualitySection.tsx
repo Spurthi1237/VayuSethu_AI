@@ -2,13 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { 
   Search, 
   MapPin, 
-  Navigation
+  Navigation,
+  RefreshCw,
+  AlertCircle
 } from 'lucide-react';
 import type { StationData } from '../../types/airQuality';
-import { BENGALURU_STATIONS } from '../../data/mockAirQualityData';
 import { getAQIMeta } from '../../utils/aqiUtils';
 import { BengaluruMap } from './BengaluruMap';
 import { fetchWaqiBengaluruStations } from '../../services/waqiService';
+import { ExploreCityVisual } from '../visuals/SectionVisuals';
 
 interface LiveAirQualitySectionProps {
   selectedStation: StationData | null;
@@ -21,19 +23,55 @@ export const LiveAirQualitySection: React.FC<LiveAirQualitySectionProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterTier, setFilterTier] = useState<'all' | 'clean' | 'moderate' | 'poor'>('all');
-  const [stations, setStations] = useState<StationData[]>(BENGALURU_STATIONS);
+  const [stations, setStations] = useState<StationData[]>([]);
+  const [loadingStations, setLoadingStations] = useState<boolean>(true);
 
   useEffect(() => {
     let isMounted = true;
     async function loadLiveStations() {
+      setLoadingStations(true);
+      try {
+        const res = await fetch('/api/stations');
+        if (res.ok) {
+          const data = await res.json();
+          if (isMounted && Array.isArray(data.stations) && data.stations.length > 0) {
+            setStations(data.stations);
+            setLoadingStations(false);
+            return;
+          }
+        }
+      } catch {}
+
       const live = await fetchWaqiBengaluruStations();
-      if (isMounted && live.length > 0) {
+      if (isMounted) {
         setStations(live);
+        setLoadingStations(false);
       }
     }
     loadLiveStations();
     return () => { isMounted = false; };
   }, []);
+
+  if (loadingStations) {
+    return (
+      <div className="p-10 rounded-3xl bg-white border border-teal-mist text-center space-y-3 shadow-nature-sm">
+        <RefreshCw className="w-6 h-6 animate-spin text-teal-deep mx-auto" />
+        <p className="text-sm font-medium text-teal-storm">Loading live CPCB ground monitoring stations...</p>
+      </div>
+    );
+  }
+
+  if (stations.length === 0) {
+    return (
+      <div className="p-10 rounded-3xl bg-white border border-teal-mist text-center space-y-2 shadow-nature-sm">
+        <AlertCircle className="w-6 h-6 text-amber-600 mx-auto" />
+        <h3 className="font-serif font-bold text-lg text-teal-deep">Ground Station Feed Unavailable</h3>
+        <p className="text-xs text-teal-storm max-w-md mx-auto">
+          Live physical CPCB stations could not be retrieved right now. Your Home screen and Health Advisory continue using modelled Open-Meteo satellite forecasts.
+        </p>
+      </div>
+    );
+  }
 
   const activeStation = selectedStation || stations[0];
   const activeMeta = getAQIMeta(activeStation.aqi);
@@ -55,18 +93,21 @@ export const LiveAirQualitySection: React.FC<LiveAirQualitySectionProps> = ({
   return (
     <div className="space-y-6">
       {/* Section Header Controls */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border border-sage/25 rounded-2xl p-5 shadow-editorial">
-        <div>
-          <h2 
-            className="text-xl font-bold text-forest flex items-center gap-2 font-serif"
-            style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
-          >
-            <Navigation className="w-5 h-5 text-forest" />
-            Geospatial Atmospheric Monitoring Grid
-          </h2>
-          <p className="text-xs text-charcoal-muted mt-0.5">
-            Real-time CPCB / KSPCB physical monitoring stations (via WAQI) across Bengaluru corridors
-          </p>
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border border-teal-mist rounded-3xl p-5 shadow-nature-sm">
+        <div className="flex items-center gap-3.5">
+          <ExploreCityVisual className="w-16 h-12 hidden sm:block flex-shrink-0" />
+          <div>
+            <h2 
+              className="text-xl font-bold text-teal-deep flex items-center gap-2 font-serif"
+              style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+            >
+              <Navigation className="w-5 h-5 text-teal-atmospheric" />
+              Geospatial Atmospheric Monitoring Grid
+            </h2>
+            <p className="text-xs text-teal-storm mt-0.5">
+              Real-time physical monitoring stations (CPCB / KSPCB via WAQI) across city corridors
+            </p>
+          </div>
         </div>
 
         {/* Filter controls & Search */}

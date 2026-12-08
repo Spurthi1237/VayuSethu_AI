@@ -35,16 +35,16 @@ export const MetricCard: React.FC<MetricCardProps> = ({
 
   return (
     <div
-      className={`relative rounded-xl p-5 border transition-all duration-150 ${
+      className={`relative rounded-2xl p-4 sm:p-5 border transition-all duration-200 ${
         highlightCard
-          ? 'bg-white border-forest/30 shadow-editorial-md'
-          : 'bg-white border-sage/25 hover:border-sage/40 shadow-editorial'
+          ? 'bg-white border-forest/30 shadow-nature hover:shadow-nature-lg'
+          : 'bg-white border-sage/20 hover:border-sage/40 shadow-nature-sm hover:shadow-nature'
       }`}
     >
       {/* Top row: Label and Icon */}
-      <div className="flex items-center justify-between gap-2 mb-3">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-charcoal-muted">
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-charcoal-muted truncate">
             {label}
           </span>
           {badgeText && (
@@ -53,8 +53,8 @@ export const MetricCard: React.FC<MetricCardProps> = ({
             </span>
           )}
         </div>
-        <div className="p-1.5 rounded-lg bg-ivory-light border border-sage/20 text-forest">
-          <Icon className="w-4 h-4" strokeWidth={1.75} />
+        <div className="p-1.5 rounded-xl bg-ivory-warm border border-sage/20 text-forest flex-shrink-0">
+          <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={1.75} />
         </div>
       </div>
 

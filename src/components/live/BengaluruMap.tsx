@@ -147,7 +147,7 @@ export const BengaluruMap: React.FC<BengaluruMapProps> = ({
 
       markersRef.current[st.id] = marker;
     });
-  }, [stations, onSelectStation]);
+  }, [stations, onSelectStation, selectedStation?.id]);
 
   // 4. Smooth flyTo ONLY when selectedStation changes (prevents glitch loop)
   useEffect(() => {

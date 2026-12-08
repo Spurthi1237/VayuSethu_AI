@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:standalone": "node scripts/dev.mjs",
+    "server": "node server/index.js",
+    "start": "node server/index.js",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview"
@@ -12,6 +15,9 @@
   "dependencies": {
     "@types/leaflet": "^1.9.22",
     "autoprefixer": "^10.6.2",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.72.0",
     "postcss": "^8.5.32",
@@ -21,6 +27,8 @@
     "tailwindcss": "^3.4.17"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

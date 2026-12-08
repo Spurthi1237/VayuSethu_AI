@@ -239,6 +239,8 @@ export const AIPredictionSection: React.FC<AIPredictionSectionProps> = ({
                 strokeDasharray="4 4"
                 dot={{ r: 3, fill: '#B9A47A' }} 
                 activeDot={{ r: 5 }} 
+                isAnimationActive={false}
+                connectNulls
                 name="CAMS Model Forecast"
               />
 
@@ -250,6 +252,7 @@ export const AIPredictionSection: React.FC<AIPredictionSectionProps> = ({
                 strokeWidth={3} 
                 dot={{ r: 6, fill: '#183D32' }} 
                 connectNulls={false} 
+                isAnimationActive={false}
                 name="Current Baseline"
               />
             </ComposedChart>

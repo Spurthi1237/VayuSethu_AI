@@ -1,29 +1,45 @@
-import React, { useState } from 'react';
-import { 
-  Wind, 
-  Gauge, 
-  TrendingUp, 
-  Clock, 
-  MapPin, 
-  Sparkles, 
-  AlertTriangle, 
-  RefreshCw, 
-  Info, 
-  ShieldCheck, 
-  Globe2 
+import React, { useState, useEffect } from 'react';
+import {
+  Wind,
+  MapPin,
+  RefreshCw,
+  AlertTriangle,
+  Sun,
+  Cloud,
+  CloudRain,
+  CloudFog,
+  Moon,
+  Sliders,
+  BellRing,
+  Navigation,
+  HeartPulse,
+  Sparkles,
+  Leaf,
+  Compass,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import { 
-  AreaChart, 
-  Area, 
-  XAxis, 
-  YAxis, 
-  CartesianGrid, 
-  Tooltip, 
-  ResponsiveContainer 
-} from 'recharts';
-import type { LiveAirQualityState, HourlyForecastItem } from '../../types/openMeteo';
+import type { LiveAirQualityState } from '../../types/openMeteo';
 import type { CPCBCalculationResult } from '../../utils/cpcbAqiCalculator';
-import { MetricCard } from '../common/MetricCard';
+import type { ActiveLocationInfo } from '../../hooks/useAirQualityData';
+import { getAQIMeta } from '../../utils/aqiUtils';
+import { AtmosphericBackground } from '../atmospheric/AtmosphericBackground';
+import { AtmosphereControl } from '../atmospheric/AtmosphereControl';
+import {
+  loadAtmosphereTheme,
+  saveAtmosphereTheme,
+  resolveWeatherAtmosphere,
+  type AtmosphereTheme,
+} from '../../utils/atmosphereSettings';
+import {
+  syncPreferencesFromBackend,
+  type UserPreferences,
+  type SavedPlace,
+} from '../../utils/personalization';
+import { CustomizeHomeModal } from '../personalization/CustomizeHomeModal';
+import { VayuSethuOfficialLockup } from '../brand/Logo';
+import { VayuAvatar } from '../ai/VayuAvatar';
+import { VayuIllustration, type VayuIllustrationKind } from '../visuals/VayuIllustrations';
 
 interface OverviewSectionProps {
   liveData: LiveAirQualityState | null;
@@ -31,10 +47,104 @@ interface OverviewSectionProps {
   loading: boolean;
   refreshing: boolean;
   error: string | null;
+  isStaleOfflineView?: boolean;
+  lastAvailableTimeFormatted?: string | null;
+  canRestoreLastAvailable?: boolean;
+  onRestoreLastAvailable?: () => void;
+  isDemoMode?: boolean;
+  demoScenarioLabel?: string;
+  onExitDemo?: () => void;
   lastUpdated: string;
+  activeLocation: ActiveLocationInfo;
+  onSelectLocation: (loc: ActiveLocationInfo) => void;
+  preferences: UserPreferences;
+  onPreferencesChange: (prefs: UserPreferences) => void;
   onRetry: () => void;
   onNavigateToLive: () => void;
-  onNavigateToAI: () => void;
+  onNavigateToAI: (initialPrompt?: string) => void;
+  onNavigateToExplore?: () => void;
+  onNavigateToRoutes?: () => void;
+  onNavigateToHealth?: () => void;
+  onNavigateToAlerts?: () => void;
+  onStartTour?: () => void;
+}
+
+function getContextualHomeMessage(
+  aqi: number | null,
+  weatherCondition: string | null | undefined,
+  temp: number | null | undefined,
+  precipProb: number,
+  locationName: string
+): {
+  headline: string;
+  note: string;
+} {
+  const wLower = (weatherCondition || '').toLowerCase();
+  const isRain = wLower.includes('rain') || wLower.includes('shower') || precipProb >= 45;
+  const isCloudy = wLower.includes('cloud') || wLower.includes('overcast');
+  const isMist = wLower.includes('mist') || wLower.includes('fog') || wLower.includes('haze');
+  const isClear = wLower.includes('clear') || wLower.includes('sunny');
+
+  if (aqi == null) {
+    return {
+      headline: 'Live Telemetry Pending',
+      note: `Waiting for real local air readings around ${locationName}. No estimates or fabricated scores are shown.`,
+    };
+  }
+
+  if (aqi > 200) {
+    return {
+      headline: 'Heavy Air Burden',
+      note: `Air quality around ${locationName} is poor right now (AQI ${aqi}). Rest indoors when possible and wear a snug mask outside.`,
+    };
+  }
+
+  if (aqi > 150) {
+    return {
+      headline: 'Elevated Particulates',
+      note: `Air quality is elevated around ${locationName} right now. Consider a less strenuous outdoor activity or indoor option.`,
+    };
+  }
+
+  if (isRain) {
+    return {
+      headline: aqi <= 100 ? 'Fresh Rain & Mild Air' : 'Rain & Moderate Haze',
+      note: `Rain is ${precipProb >= 45 ? 'approaching' : 'active'} near ${locationName}. Carry an umbrella if you're heading outside.`,
+    };
+  }
+
+  if (aqi > 100) {
+    return {
+      headline: 'Moderate Urban Haze',
+      note: `${isCloudy ? `Cloudy skies over ${locationName}. ` : ''}Air quality is moderate at the moment—choose calmer green lanes if exercising.`,
+    };
+  }
+
+  if (isCloudy) {
+    return {
+      headline: 'Calm Overcast Air',
+      note: `Cloudy skies over ${locationName}${temp != null ? ` (${Math.round(temp)}°C)` : ''}. Air quality is comfortable right now.`,
+    };
+  }
+
+  if (isMist) {
+    return {
+      headline: 'Gentle Mist & Calm Air',
+      note: `Soft mist around ${locationName}. Visibility is mild and air quality is comfortable for routine errands.`,
+    };
+  }
+
+  if (aqi <= 50) {
+    return {
+      headline: 'Pure & Refreshing',
+      note: `${isClear ? `Sunny, clear conditions over ${locationName}. ` : ''}Fresh air right now—great for walking, cycling, or opening windows.`,
+    };
+  }
+
+  return {
+    headline: 'Fresh & Comfortable',
+    note: `Conditions look relatively comfortable around ${locationName} for a walk, commute, or light outdoor outing.`,
+  };
 }
 
 export const OverviewSection: React.FC<OverviewSectionProps> = ({
@@ -43,568 +153,520 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   loading,
   refreshing,
   error,
+  isStaleOfflineView = false,
+  lastAvailableTimeFormatted,
+  canRestoreLastAvailable = false,
+  onRestoreLastAvailable,
+  isDemoMode = false,
+  demoScenarioLabel,
+  onExitDemo,
   lastUpdated,
+  activeLocation,
+  onSelectLocation,
+  preferences,
+  onPreferencesChange,
   onRetry,
   onNavigateToLive,
   onNavigateToAI,
+  onNavigateToExplore,
+  onNavigateToRoutes,
+  onNavigateToHealth,
+  onNavigateToAlerts,
+  onStartTour,
 }) => {
-  const [selectedForecastMetric, setSelectedForecastMetric] = useState<'aqi' | 'pm2_5' | 'pm10'>('aqi');
-  const [showMethodologyModal, setShowMethodologyModal] = useState<boolean>(false);
+  const [showCustomizeModal, setShowCustomizeModal] = useState<boolean>(false);
+  const [showHeroDetails, setShowHeroDetails] = useState<boolean>(false);
+  const [atmosphereTheme, setAtmosphereTheme] = useState<AtmosphereTheme>(() =>
+    loadAtmosphereTheme()
+  );
 
-  // If initial load with no cached data
+  // Sync saved preferences & user-chosen atmosphere theme without overwriting manual choice
+  useEffect(() => {
+    syncPreferencesFromBackend().then((serverPrefs) => {
+      if (serverPrefs) {
+        onPreferencesChange(serverPrefs);
+        if (serverPrefs.atmosphereTheme) {
+          setAtmosphereTheme(serverPrefs.atmosphereTheme);
+          saveAtmosphereTheme(serverPrefs.atmosphereTheme);
+        }
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleAtmosphereThemeChange = (newTheme: AtmosphereTheme) => {
+    setAtmosphereTheme(newTheme);
+    saveAtmosphereTheme(newTheme);
+  };
+
+  const handleSelectSavedPlace = (place: SavedPlace) => {
+    onSelectLocation({
+      name: place.name,
+      coordinates: place.coordinates,
+      isCurrentGps: false,
+    });
+  };
+
+  // Loading Skeleton State
   if (loading && !liveData) {
     return (
-      <div className="space-y-6 animate-pulse">
-        <div className="rounded-2xl bg-white border border-sage/20 p-8 shadow-editorial">
-          <div className="h-6 w-48 bg-sage-soft rounded mb-4" />
-          <div className="h-10 w-96 bg-sage-soft rounded mb-6" />
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-            <div className="h-28 bg-ivory rounded-xl" />
-            <div className="h-28 bg-ivory rounded-xl sm:col-span-2" />
-          </div>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-36 bg-white border border-sage/20 rounded-xl" />
-          ))}
-        </div>
+      <div className="max-w-5xl mx-auto space-y-6 animate-pulse">
+        <div className="rounded-3xl sm:rounded-4xl bg-teal-mist border border-teal-blueGrey/40 h-[480px] p-8 flex flex-col justify-between" />
+        <div className="h-16 rounded-2xl bg-white border border-teal-mist" />
       </div>
     );
   }
 
-  // Error State: Never silently substitute mock data!
+  // Offline / Error State (Friendly recovery with Retry & Last Available Data)
   if (error && !liveData) {
     return (
-      <div className="rounded-2xl bg-white border border-[#E6B1A5] p-8 shadow-editorial text-center max-w-2xl mx-auto my-8">
-        <div className="w-12 h-12 rounded-full bg-[#FAECE8] text-[#963723] flex items-center justify-center mx-auto mb-4">
-          <AlertTriangle className="w-6 h-6" />
+      <div className="rounded-3xl sm:rounded-4xl bg-white border border-teal-blueGrey/40 p-8 sm:p-12 shadow-nature text-center max-w-lg mx-auto my-10 space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-teal-mist text-teal-deep flex items-center justify-center mx-auto">
+          <Wind className="w-7 h-7 animate-pulse" />
         </div>
-        <h2 
-          className="text-xl font-bold text-[#963723] font-serif mb-2"
+        <h2
+          className="text-2xl font-bold text-teal-deep font-serif"
           style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
         >
-          Atmospheric Telemetry Retrieval Failed
+          We couldn&apos;t refresh your air quality right now.
         </h2>
-        <p className="text-xs sm:text-sm text-charcoal-muted leading-relaxed mb-6">
-          Vayu Sethu could not establish a connection with the <strong>Open-Meteo Air Quality API</strong> for Bengaluru.
-          In accordance with our data integrity policy, simulated data is not silently substituted.
+        <p className="text-sm text-teal-storm leading-relaxed">
+          {lastAvailableTimeFormatted
+            ? `Your last available reading was at ${lastAvailableTimeFormatted}. We never pretend offline readings are live.`
+            : 'Live telemetry could not be reached. Vayu Sethu never substitutes offline data with fake readings.'}
         </p>
-        <div className="p-3 rounded-lg bg-ivory text-left text-xs font-mono text-charcoal-muted mb-6 break-words border border-sage/20">
-          <span className="text-[#963723] font-bold">Error:</span> {error}
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            onClick={onRetry}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-teal-deep text-white text-sm font-semibold hover:bg-teal-ocean transition-all shadow-nature touch-manipulation"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Retry
+          </button>
+          {canRestoreLastAvailable && onRestoreLastAvailable && (
+            <button
+              type="button"
+              onClick={onRestoreLastAvailable}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-teal-mist text-teal-deep text-sm font-semibold hover:bg-teal-blueGrey/40 transition-all touch-manipulation"
+            >
+              View last available data
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowCustomizeModal(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl border border-teal-blueGrey text-teal-storm text-sm font-semibold hover:text-teal-deep transition-all touch-manipulation"
+          >
+            Change location
+          </button>
         </div>
-        <button
-          onClick={onRetry}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-forest text-ivory text-xs font-semibold hover:bg-forest-700 transition-colors shadow-editorial"
-        >
-          <RefreshCw className="w-4 h-4" />
-          Retry Connection to Open-Meteo
-        </button>
       </div>
     );
   }
 
   const current = liveData!.current;
-  const hourly24h = liveData!.hourlyNext24h;
-  const subIndices = cpcbResult?.subIndices || {};
+  const hourly24h = liveData!.hourlyNext24h || [];
+  const cpcbAqiValue = cpcbResult?.isValid ? cpcbResult.aqi : liveData?.current.us_aqi ?? null;
+  const aqiMeta = getAQIMeta(cpcbAqiValue ?? 75);
+  const officialCategory = cpcbAqiValue != null ? (cpcbResult?.isValid ? cpcbResult.category : aqiMeta.category) : 'Unavailable';
 
-  const usAqi = current.us_aqi;
-  const europeanAqi = current.european_aqi;
+  const airSummary = getContextualHomeMessage(
+    cpcbAqiValue,
+    current.weather_condition,
+    current.temperature,
+    hourly24h[0]?.precipitation_probability ?? 0,
+    activeLocation.name
+  );
+  const activeAtmosphere = resolveWeatherAtmosphere(atmosphereTheme, current.weather_condition);
 
-  const cpcbAqiValue = cpcbResult?.isValid ? cpcbResult.aqi : null;
-  const cpcbCategory = cpcbResult?.isValid ? cpcbResult.category : 'Provisional Calculation';
-  const dominantPollutantName = cpcbResult?.dominantPollutantName || 'PM2.5';
-  const cpcbColor = cpcbResult?.isValid ? cpcbResult.color : '#78947A';
+  // Determine calmest forecast hour without cluttering UI with full chart
+  let cleanestHourLabel: string | null = null;
+  let cleanestHourAqi: number | null = null;
+  if (hourly24h.length > 0) {
+    for (const h of hourly24h.slice(0, 24)) {
+      const val = h.hourly_cpcb_subindex_proxy ?? h.us_aqi;
+      if (val != null && (cleanestHourAqi == null || val < cleanestHourAqi)) {
+        cleanestHourAqi = val;
+        cleanestHourLabel = h.hourLabel;
+      }
+    }
+  }
 
-  // Sub-indices and rolling values
-  const pm25Sub = subIndices.pm2_5;
-  const pm10Sub = subIndices.pm10;
-  const no2Sub = subIndices.nitrogen_dioxide;
-  const so2Sub = subIndices.sulphur_dioxide;
-  const coSub = subIndices.carbon_monoxide;
-  const o3Sub = subIndices.ozone;
+  const WeatherStateIcon = () => {
+    switch (activeAtmosphere) {
+      case 'rainy':
+        return <CloudRain className="w-4 h-4 text-[#EAF1F4]" />;
+      case 'mist':
+        return <CloudFog className="w-4 h-4 text-[#EAF1F4]" />;
+      case 'cloudy':
+        return <Cloud className="w-4 h-4 text-[#EAF1F4]" />;
+      case 'night':
+        return <Moon className="w-4 h-4 text-[#EAF1F4]" />;
+      case 'clear':
+        return <Sun className="w-4 h-4 text-[#F9E3A6]" />;
+      default:
+        return <Wind className="w-4 h-4 text-[#B9CFD7]" />;
+    }
+  };
 
   return (
-    <div className="space-y-6">
-      {/* Rate limit fallback informative banner */}
-      {liveData?.isFallback && !error && (
-        <div className="p-3.5 rounded-xl bg-[#FDF6E2] border border-[#E8D49E] text-[#8F5E1F] text-xs flex items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-center gap-2.5">
-            <AlertTriangle className="w-4 h-4 flex-shrink-0 text-[#8F5E1F]" />
-            <span>
-              <strong>Notice:</strong> Open-Meteo public API hit a rate limit (HTTP 429). Displaying calibrated Bengaluru baseline telemetry with Gemini AI Copilot active.
+    <div className="max-w-5xl mx-auto space-y-6 pb-20 sm:pb-8">
+      {/* Stale Offline Cache / Fallback / Demo Notice */}
+      {isDemoMode && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-center justify-between gap-3 shadow-nature-sm">
+          <span className="font-semibold">
+            DEMO DATA ACTIVE — Showing synthetic evaluation scenario: {demoScenarioLabel}
+          </span>
+          {onExitDemo && (
+            <button
+              type="button"
+              onClick={onExitDemo}
+              className="px-3 py-1 rounded-xl bg-amber-900 text-white font-bold text-[11px] hover:bg-amber-800"
+            >
+              Exit Demo
+            </button>
+          )}
+        </div>
+      )}
+
+      {isStaleOfflineView && !isDemoMode && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-center justify-between gap-3 shadow-nature-sm">
+          <span>
+            Showing cached reading from <strong>{lastUpdated}</strong> (offline fallback — not live telemetry).
+          </span>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="text-xs font-bold underline flex-shrink-0"
+          >
+            Refresh Now
+          </button>
+        </div>
+      )}
+
+      {liveData?.isFallback && !error && !isStaleOfflineView && (
+        <div className="p-3.5 rounded-2xl bg-white border border-teal-blueGrey/40 text-teal-deep text-xs flex items-center justify-between gap-3 shadow-nature-sm">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0 text-amber-600" />
+            <span className="truncate">
+              {liveData.fallbackReason || 'Reconnecting to primary station telemetry.'}
             </span>
           </div>
           <button
             onClick={onRetry}
-            className="text-xs font-bold text-forest underline hover:no-underline flex-shrink-0"
+            className="text-xs font-bold text-teal-deep underline hover:no-underline flex-shrink-0"
           >
-            Retry Live Sync
+            Retry
           </button>
         </div>
       )}
 
-      {/* Live Warning / Refresh Banner if refreshing or mild error with cached data */}
-      {error && liveData && (
-        <div className="p-3 rounded-xl bg-[#FAECE8] border border-[#E6B1A5] text-[#963723] text-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-            <span>Connection warning: {error}. Showing last retrieved atmospheric cycle.</span>
+      {/* =====================================================================
+          IMMERSIVE DYNAMIC WEATHER-RESPONSIVE HOME CANVAS
+          Minimal, serene, brand-centered environmental companion
+          ===================================================================== */}
+      <section
+        data-tour-target="home-hero"
+        className="relative overflow-hidden rounded-3xl sm:rounded-4xl text-white border border-[#B9CFD7]/25 shadow-nature-lg min-h-[500px] sm:min-h-[540px] flex flex-col justify-between p-6 sm:p-10 transition-all duration-700"
+      >
+        {/* Live Weather Atmosphere Layer (Cloudy, Rain, Sunny, Mist, Night, Neutral) */}
+        <AtmosphericBackground
+          theme={atmosphereTheme}
+          aqi={cpcbAqiValue}
+          pm10={current.pm10}
+          pm25={current.pm2_5}
+          dominantPollutant={cpcbResult?.dominantPollutantName}
+          weatherText={current.weather_condition}
+        />
+
+        {/* Subtle Dark Scrim Guaranteeing Text Contrast Across Every Weather Backdrop */}
+        <div
+          className="absolute inset-0 bg-gradient-to-t from-[#04222C]/75 via-[#04222C]/20 to-[#04222C]/40 pointer-events-none"
+          aria-hidden="true"
+        />
+
+        {/* 1. Top Control Strip (z-30 ensures dropdowns float cleanly above centerpiece content) */}
+        <div className="relative z-30 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/15 text-xs font-medium text-[#F8FAFB]">
+            <MapPin className="w-3.5 h-3.5 text-[#B9CFD7]" />
+            <span>{activeLocation.name}</span>
+            <span className="text-white/40">•</span>
+            <span className="text-[11px] text-[#EAF1F4]/90 font-mono">
+              {lastUpdated || 'Synced'}
+            </span>
+            {refreshing && <RefreshCw className="w-3 h-3 animate-spin text-[#EAF1F4]" />}
           </div>
-          <button
-            onClick={onRetry}
-            className="text-xs font-bold underline hover:no-underline flex-shrink-0"
-          >
-            Retry Now
-          </button>
-        </div>
-      )}
 
-      {/* Top Banner: Bengaluru AQI Hero Card & International Scales */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Main CPCB Indian AQI Card */}
-        <div className="lg:col-span-8 rounded-2xl bg-white border border-sage/25 p-6 sm:p-8 shadow-editorial relative overflow-hidden">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-5">
-            <div>
-              <div className="flex flex-wrap items-center gap-2 mb-2">
-                <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-forest/10 border border-forest/20 text-forest text-xs font-semibold">
-                  <MapPin className="w-3.5 h-3.5 text-forest" />
-                  Bengaluru (12.9716°N, 77.5946°E)
-                </span>
-                <span className="text-[11px] text-emerald-800 font-mono flex items-center gap-1 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  <Globe2 className="w-3 h-3 text-emerald-600" /> CPCB Physical Sensor Data (WAQI)
-                </span>
-              </div>
-              <h2 
-                className="text-2xl sm:text-3xl font-bold text-forest tracking-tight font-serif"
+          <div className="flex items-center gap-2">
+            <AtmosphereControl
+              currentTheme={atmosphereTheme}
+              onThemeChange={handleAtmosphereThemeChange}
+            />
+            <button
+              type="button"
+              onClick={() => setShowCustomizeModal(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-xs font-semibold text-[#F8FAFB] transition-all touch-manipulation"
+              title="Customize saved places and atmosphere preferences"
+            >
+              <Sliders className="w-3.5 h-3.5 text-[#EAF1F4]" />
+              <span className="hidden sm:inline">Places</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 2. Prominent Centerpiece: Official Vayu Sethu Brand + Calm Atmospheric Air Readout */}
+        <div className="relative z-10 my-5 sm:my-8 grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-center">
+          {/* Official Large Logo Lockup + Weather State Illustration */}
+          <div className="lg:col-span-5 flex flex-col items-center lg:items-start text-center lg:text-left space-y-3 sm:space-y-4">
+            <VayuSethuOfficialLockup
+              className="w-40 sm:w-56 md:w-64"
+              framed
+            />
+            <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-white/12 backdrop-blur-sm border border-white/15 text-xs font-medium text-[#EAF1F4]">
+              <VayuIllustration
+                kind={
+                  (activeAtmosphere === 'clear'
+                    ? 'sunny'
+                    : activeAtmosphere === 'rainy'
+                    ? 'rain'
+                    : activeAtmosphere === 'cloudy' || activeAtmosphere === 'mist' || activeAtmosphere === 'night'
+                    ? activeAtmosphere
+                    : 'wind') as VayuIllustrationKind
+                }
+                className="w-7 h-7 rounded-lg flex-shrink-0"
+              />
+              <WeatherStateIcon />
+              <span>
+                {current.weather_condition || 'Weather Unavailable'}
+                {current.temperature != null ? ` • ${Math.round(current.temperature)}°C` : ''}
+              </span>
+            </div>
+          </div>
+
+          {/* Spacious, Uncluttered AQI & Human Guidance */}
+          <div className="lg:col-span-7 flex flex-col items-center lg:items-start text-center lg:text-left space-y-4 lg:pl-8 lg:border-l lg:border-white/15">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/15 border border-white/20 text-xs font-semibold text-[#F8FAFB]">
+              <span
+                className="w-2.5 h-2.5 rounded-full"
+                style={{ backgroundColor: aqiMeta.color }}
+              />
+              <span>
+                {officialCategory}
+                {cpcbAqiValue != null ? ' Air' : ''}
+              </span>
+              <span className="text-white/40">•</span>
+              <span className="text-[11px] text-[#EAF1F4]/90">
+                {liveData?.isModelled === false ? 'CPCB Station' : 'CAMS Grid'}
+              </span>
+            </div>
+
+            <div className="flex items-baseline gap-4 justify-center lg:justify-start">
+              <span
+                className="text-7xl sm:text-8xl md:text-9xl font-serif font-light tracking-tight text-[#F8FAFB] leading-none"
                 style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
               >
-                {cpcbResult?.displayTitle || 'National Air Quality Index (NAQI) – Live CPCB Data'}
-              </h2>
-              <p className="text-xs text-charcoal-muted mt-1 max-w-xl">
-                {cpcbResult?.dataLimitationNotice || 'Continuous ambient physical station monitoring across the Bengaluru plateau with multi-pollutant criteria.'}
-              </p>
-            </div>
-
-            {/* CPCB Category Chip */}
-            <div className="flex flex-col items-start sm:items-end">
-              <div
-                className="px-3.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider border flex items-center gap-2 shadow-sm"
-                style={{
-                  backgroundColor: `${cpcbColor}15`,
-                  borderColor: cpcbColor,
-                  color: cpcbColor,
-                }}
-              >
-                <span 
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: cpcbColor }}
-                />
-                {cpcbResult?.isValid ? cpcbCategory : 'Insufficient Data'}
-              </div>
-              <button 
-                onClick={() => setShowMethodologyModal(true)}
-                className="text-[10px] text-sage hover:text-forest underline mt-1.5 flex items-center gap-1 font-mono"
-              >
-                <Info className="w-3 h-3" /> CPCB Averaging & Validity Rules
-              </button>
-            </div>
-          </div>
-
-          {/* Numerical Value & Guidance */}
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center pt-2 pb-4">
-            <div className="sm:col-span-5 flex items-baseline gap-4">
-              <div className="flex flex-col">
-                <span 
-                  className="text-6xl sm:text-7xl font-extrabold font-serif tracking-tight leading-none"
-                  style={{ 
-                    color: cpcbColor,
-                    fontFamily: "'Playfair Display', Georgia, serif" 
-                  }}
-                >
-                  {cpcbAqiValue !== null ? cpcbAqiValue : 'N/A'}
-                </span>
-                <span className="text-[11px] font-medium text-charcoal-muted mt-2">
-                  Prominent Pollutant: <strong className="text-charcoal font-semibold">{dominantPollutantName}</strong>
-                </span>
-                <span className="text-[10px] font-mono text-sage mt-0.5">
-                  CPCB Rolling Time-Weighted Average
-                </span>
-              </div>
-            </div>
-
-            <div className="sm:col-span-7 flex flex-col justify-center border-t sm:border-t-0 sm:border-l border-ivory sm:pl-6 pt-4 sm:pt-0">
-              <div className="text-xs font-semibold text-charcoal mb-1">
-                {cpcbResult?.isValid 
-                  ? `AQI derived from ${cpcbResult.validPollutantsCount} qualifying criteria pollutants (≥16h/≥6h valid)`
-                  : cpcbResult?.statusMessage}
-              </div>
-              <p className="text-xs text-charcoal-muted leading-relaxed mb-4">
-                {cpcbResult?.methodologyNote}
-              </p>
-              
-              {/* CPCB Spectrum Bar */}
-              <div>
-                <div className="h-2 w-full rounded-full bg-ivory overflow-hidden flex">
-                  <div className="h-full w-[10%] bg-[#183D32]" title="Good (0-50)" />
-                  <div className="h-full w-[10%] bg-[#5B8260]" title="Satisfactory (51-100)" />
-                  <div className="h-full w-[20%] bg-[#C2873E]" title="Moderate (101-200)" />
-                  <div className="h-full w-[20%] bg-[#B24E38]" title="Poor (201-300)" />
-                  <div className="h-full w-[20%] bg-[#7A3E5D]" title="Very Poor (301-400)" />
-                  <div className="h-full w-[20%] bg-[#8A2222]" title="Severe (401-500)" />
-                </div>
-                <div className="flex justify-between text-[10px] text-charcoal-muted mt-1 font-mono">
-                  <span>0 Good</span>
-                  <span>100 Sat</span>
-                  <span>200 Mod</span>
-                  <span>300 Poor</span>
-                  <span>500 Sev</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Actionable footer with actual last retrieval time and polling notice */}
-          <div className="mt-4 pt-4 border-t border-ivory flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-4 text-charcoal-muted">
-              <span className="flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-sage" />
-                API Ingestion: <strong className="text-charcoal">{lastUpdated || 'Active'}</strong>
-                {refreshing && <RefreshCw className="w-3 h-3 text-forest animate-spin ml-1" />}
+                {cpcbAqiValue ?? '—'}
               </span>
-              <span className="hidden sm:inline text-sage">•</span>
-              <span className="text-[11px] text-charcoal-muted">
-                15-min auto-refresh polling live CPCB CAAQMS physical station nodes
-              </span>
-            </div>
-
-            <div className="flex items-center gap-4">
-              <button
-                onClick={onNavigateToLive}
-                className="text-xs font-semibold text-sage hover:text-forest transition-colors"
-              >
-                Spatial Grid &rarr;
-              </button>
-              <button
-                onClick={onNavigateToAI}
-                className="flex items-center gap-1.5 text-xs font-semibold text-forest hover:text-forest-700 transition-all"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-gold" />
-                Air Quality Forecast &rarr;
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Global Multi-Scale AQI Comparison Card */}
-        <div className="lg:col-span-4 rounded-2xl bg-white border border-sage/25 p-6 shadow-editorial flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between pb-3 border-b border-ivory">
-              <span className="text-xs font-bold uppercase tracking-wider text-charcoal-muted">
-                International Scales (Separate)
-              </span>
-              <span className="text-[10px] font-mono text-sage">Independent Methodologies</span>
-            </div>
-
-            {/* US AQI (EPA Scale) */}
-            <div className="mt-4 p-4 rounded-xl bg-ivory-light border border-sage/20">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-bold text-charcoal font-serif">
-                  United States EPA AQI
+              <div className="flex flex-col text-left">
+                <span className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#B9CFD7]">
+                  AIR INDEX
                 </span>
-                <span className="font-mono text-sm font-bold px-2 py-0.5 rounded bg-white text-forest shadow-sm border border-sage/20">
-                  {usAqi !== null ? `${usAqi} USAQI` : 'N/A'}
+                <span className="text-base sm:text-lg font-medium text-[#EAF1F4]">
+                  {airSummary.headline}
                 </span>
               </div>
-              <p className="text-[11px] text-charcoal-muted">
-                Scale: 0–500 (US EPA Standard). Uses NowCast 12-hour weighted particulate algorithm.
-              </p>
             </div>
 
-            {/* European AQI (EAQI Scale) */}
-            <div className="mt-3 p-4 rounded-xl bg-ivory-light border border-sage/20">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-bold text-charcoal font-serif">
-                  European Air Quality Index
-                </span>
-                <span className="font-mono text-sm font-bold px-2 py-0.5 rounded bg-white text-forest shadow-sm border border-sage/20">
-                  {europeanAqi !== null ? `${europeanAqi} EAQI` : 'N/A'}
-                </span>
-              </div>
-              <p className="text-[11px] text-charcoal-muted">
-                Scale: 1–6 (European Environment Agency EEA Standard). Uses European hourly pollutant thresholds.
-              </p>
-            </div>
-          </div>
-
-          {/* Transparent Source Attribution Footer */}
-          <div className="mt-4 pt-4 border-t border-ivory text-[11px] text-charcoal-muted leading-relaxed">
-            <div className="flex items-center gap-1.5 font-bold text-forest mb-1">
-              <ShieldCheck className="w-4 h-4 text-forest" />
-              Scientific Transparency
-            </div>
-            Real-time physical telemetry collected directly from <strong>Central Pollution Control Board (CPCB / KSPCB) CAAQMS monitoring stations</strong> via WAQI for Bengaluru (Silk Board, BTM, Peenya, Hebbal, Jayanagar).
-          </div>
-        </div>
-      </div>
-
-      {/* Criteria Pollutant Cards with Rolling Averages & 16-Hour Compliance */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
-        <MetricCard
-          label="PM2.5 (24h Rolling)"
-          value={pm25Sub?.averagedConcentration !== null && pm25Sub?.averagedConcentration !== undefined ? pm25Sub.averagedConcentration : '—'}
-          unit="µg/m³"
-          icon={Wind}
-          numericVal={pm25Sub?.averagedConcentration ?? undefined}
-          standardLimit={60}
-          subtext={`1h Inst: ${pm25Sub?.currentInstantConcentration ?? '—'} µg/m³`}
-          badgeText={pm25Sub?.subIndex !== null ? `Sub-Index ${pm25Sub?.subIndex}` : `${pm25Sub?.availableHoursCount}/16h`}
-          badgeColor={pm25Sub?.averagedConcentration !== null && (pm25Sub?.averagedConcentration ?? 0) > 60 ? "bg-[#FAECE8] text-[#963723] border-[#E6B1A5]" : "bg-sage-soft text-forest border-sage/30"}
-          highlightCard={true}
-        />
-
-        <MetricCard
-          label="PM10 (24h Rolling)"
-          value={pm10Sub?.averagedConcentration !== null && pm10Sub?.averagedConcentration !== undefined ? pm10Sub.averagedConcentration : '—'}
-          unit="µg/m³"
-          icon={Gauge}
-          numericVal={pm10Sub?.averagedConcentration ?? undefined}
-          standardLimit={100}
-          subtext={`1h Inst: ${pm10Sub?.currentInstantConcentration ?? '—'} µg/m³`}
-          badgeText={pm10Sub?.subIndex !== null ? `Sub-Index ${pm10Sub?.subIndex}` : `${pm10Sub?.availableHoursCount}/16h`}
-          badgeColor={pm10Sub?.averagedConcentration !== null && (pm10Sub?.averagedConcentration ?? 0) > 100 ? "bg-[#F9F4EB] text-[#8F5E1F] border-[#E2C79F]" : "bg-sage-soft text-forest border-sage/30"}
-        />
-
-        <MetricCard
-          label="NO₂ (24h Rolling)"
-          value={no2Sub?.averagedConcentration !== null && no2Sub?.averagedConcentration !== undefined ? no2Sub.averagedConcentration : '—'}
-          unit="µg/m³"
-          icon={Wind}
-          numericVal={no2Sub?.averagedConcentration ?? undefined}
-          standardLimit={80}
-          subtext={`1h Inst: ${no2Sub?.currentInstantConcentration ?? '—'} µg/m³`}
-          badgeText={no2Sub?.subIndex !== null ? `Sub-Index ${no2Sub?.subIndex}` : `${no2Sub?.availableHoursCount}/16h`}
-          badgeColor="bg-ivory text-charcoal border-sage/30"
-        />
-
-        <MetricCard
-          label="SO₂ (24h Rolling)"
-          value={so2Sub?.averagedConcentration !== null && so2Sub?.averagedConcentration !== undefined ? so2Sub.averagedConcentration : '—'}
-          unit="µg/m³"
-          icon={Wind}
-          numericVal={so2Sub?.averagedConcentration ?? undefined}
-          standardLimit={80}
-          subtext={`1h Inst: ${so2Sub?.currentInstantConcentration ?? '—'} µg/m³`}
-          badgeText={so2Sub?.subIndex !== null ? `Sub-Index ${so2Sub?.subIndex}` : `${so2Sub?.availableHoursCount}/16h`}
-          badgeColor="bg-ivory text-charcoal border-sage/30"
-        />
-
-        <MetricCard
-          label="CO (8h Rolling)"
-          value={coSub?.averagedConcentration !== null && coSub?.averagedConcentration !== undefined ? coSub.averagedConcentration : '—'}
-          unit="mg/m³"
-          icon={Wind}
-          numericVal={coSub?.averagedConcentration ?? undefined}
-          standardLimit={2.0}
-          subtext={`1h Inst: ${coSub?.currentInstantConcentration ?? '—'} mg/m³`}
-          badgeText={coSub?.subIndex !== null ? `Sub-Index ${coSub?.subIndex}` : `${coSub?.availableHoursCount}/6h`}
-          badgeColor="bg-ivory text-charcoal border-sage/30"
-        />
-
-        <MetricCard
-          label="Ozone (8h Rolling)"
-          value={o3Sub?.averagedConcentration !== null && o3Sub?.averagedConcentration !== undefined ? o3Sub.averagedConcentration : '—'}
-          unit="µg/m³"
-          icon={Wind}
-          numericVal={o3Sub?.averagedConcentration ?? undefined}
-          standardLimit={100}
-          subtext={`1h Inst: ${o3Sub?.currentInstantConcentration ?? '—'} µg/m³`}
-          badgeText={o3Sub?.subIndex !== null ? `Sub-Index ${o3Sub?.subIndex}` : `${o3Sub?.availableHoursCount}/6h`}
-          badgeColor="bg-ivory text-charcoal border-sage/30"
-        />
-      </div>
-
-      {/* 24-Hour Real Hourly Forecast Section with Interactive Graph */}
-      <div className="rounded-2xl bg-white border border-sage/25 p-6 sm:p-8 shadow-editorial">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-gold/15 text-gold-dark border border-gold/30">
-                Next 24-Hour Forecast Horizon
-              </span>
-              <span className="text-xs text-charcoal-muted font-mono">
-                Model: Physical CPCB Telemetry & Diurnal Trends
-              </span>
-            </div>
-            <h3 
-              className="text-lg font-bold text-forest flex items-center gap-2 font-serif"
-              style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
-            >
-              <TrendingUp className="w-5 h-5 text-forest" />
-              24-Hour Diurnal Atmospheric Trend & Forecast
-            </h3>
-            <p className="text-xs text-charcoal-muted">
-              Modelled hourly pollutant concentrations. Note: Hourly points represent instantaneous simulation steps, not 24h rolling regulatory averages.
+            <p className="text-base sm:text-lg text-[#EAF1F4]/95 leading-relaxed max-w-xl font-normal">
+              {airSummary.note}
             </p>
-          </div>
 
-          {/* Metric Selector Tabs */}
-          <div className="flex items-center p-1 rounded-lg bg-ivory border border-sage/30 text-xs">
-            <button
-              onClick={() => setSelectedForecastMetric('aqi')}
-              className={`px-3 py-1 rounded font-medium transition-colors ${
-                selectedForecastMetric === 'aqi' ? 'bg-forest text-ivory shadow-sm' : 'text-charcoal-muted hover:text-charcoal'
-              }`}
-            >
-              Hourly AQI Proxy
-            </button>
-            <button
-              onClick={() => setSelectedForecastMetric('pm2_5')}
-              className={`px-3 py-1 rounded font-medium transition-colors ${
-                selectedForecastMetric === 'pm2_5' ? 'bg-forest text-ivory shadow-sm' : 'text-charcoal-muted hover:text-charcoal'
-              }`}
-            >
-              PM2.5 (µg/m³)
-            </button>
-            <button
-              onClick={() => setSelectedForecastMetric('pm10')}
-              className={`px-3 py-1 rounded font-medium transition-colors ${
-                selectedForecastMetric === 'pm10' ? 'bg-forest text-ivory shadow-sm' : 'text-charcoal-muted hover:text-charcoal'
-              }`}
-            >
-              PM10 (µg/m³)
-            </button>
-          </div>
-        </div>
+            {/* Primary Companion Guide Action + Optional Details Drawer */}
+            <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2.5 pt-1">
+              {onStartTour && (
+                <button
+                  type="button"
+                  onClick={onStartTour}
+                  className="inline-flex items-center gap-2.5 px-4 py-2 rounded-2xl bg-[#F5F7F6] text-[#003F50] hover:bg-white font-bold text-xs sm:text-sm shadow-nature transition-all hover:scale-[1.02] active:scale-[0.98] touch-manipulation"
+                >
+                  <VayuAvatar
+                    mood={cpcbAqiValue != null && cpcbAqiValue > 150 ? 'concerned' : 'happy'}
+                    size="sm"
+                    interactive={false}
+                    className="!w-6 !h-6"
+                  />
+                  <span>Guide me through Vayu Sethu</span>
+                </button>
+              )}
 
-        {/* Forecast Recharts Graph */}
-        <div className="h-72 sm:h-80 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={hourly24h} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-              <defs>
-                <linearGradient id="forecastAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#183D32" stopOpacity={0.25} />
-                  <stop offset="95%" stopColor="#78947A" stopOpacity={0.02} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#EDEBDD" vertical={false} />
-              <XAxis 
-                dataKey="hourLabel" 
-                stroke="#78947A" 
-                fontSize={10} 
-                tickLine={false} 
-                axisLine={{ stroke: '#DFDC output' }} 
-              />
-              <YAxis 
-                stroke="#78947A" 
-                fontSize={10} 
-                tickLine={false} 
-                axisLine={{ stroke: '#DFDC output' }} 
-              />
-              <Tooltip
-                content={({ active, payload }) => {
-                  if (active && payload && payload.length) {
-                    const d = payload[0].payload as HourlyForecastItem;
-                    return (
-                      <div className="bg-white border border-sage/30 rounded-xl p-3 shadow-editorial-md min-w-[210px]">
-                        <div className="flex items-center justify-between text-xs font-semibold text-charcoal mb-1 border-b border-ivory pb-1">
-                          <span>{d.hourLabel}</span>
-                          <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${d.isPastOrCurrent ? 'bg-forest text-ivory' : 'bg-ivory text-charcoal-muted'}`}>
-                            {d.isPastOrCurrent ? 'Current Hour' : 'Forecast Step'}
-                          </span>
-                        </div>
-                        <div className="text-sm font-bold font-serif text-forest">
-                          Hourly Model Proxy: {d.hourly_cpcb_subindex_proxy ?? d.us_aqi}
-                        </div>
-                        <div className="text-[11px] text-charcoal-muted mt-1 space-y-0.5">
-                          <div>PM2.5: <strong className="text-charcoal">{d.pm2_5} µg/m³</strong></div>
-                          <div>PM10: <strong className="text-charcoal">{d.pm10} µg/m³</strong></div>
-                          <div>NO₂: <strong className="text-charcoal">{d.no2} µg/m³</strong> | O₃: <strong className="text-charcoal">{d.o3} µg/m³</strong></div>
-                          <div className="text-[10px] text-sage pt-1 border-t border-ivory">US EPA AQI: {d.us_aqi} • European EAQI: {d.european_aqi}</div>
-                        </div>
-                      </div>
-                    );
-                  }
-                  return null;
-                }}
-              />
-              <Area 
-                type="monotone" 
-                dataKey={selectedForecastMetric === 'aqi' ? 'hourly_cpcb_subindex_proxy' : selectedForecastMetric} 
-                stroke="#183D32" 
-                strokeWidth={2.4} 
-                fillOpacity={1} 
-                fill="url(#forecastAreaGrad)" 
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+              {cleanestHourLabel && cleanestHourAqi != null && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/10 border border-white/15 text-xs text-[#EAF1F4]">
+                  <Leaf className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>
+                    Freshest window: {cleanestHourLabel} (~{cleanestHourAqi})
+                  </span>
+                </span>
+              )}
 
-        {/* Forecast Summary Horizontal Scroller */}
-        <div className="mt-4 pt-4 border-t border-ivory overflow-x-auto">
-          <div className="flex items-center gap-2 min-w-max pb-1">
-            {hourly24h.slice(0, 12).map((item, idx) => (
-              <div 
-                key={idx}
-                className={`p-2 rounded-lg border text-center text-xs min-w-[80px] ${
-                  item.isPastOrCurrent 
-                    ? 'bg-sage-soft border-forest/40' 
-                    : 'bg-ivory-subtle border-sage/20'
-                }`}
-              >
-                <div className="text-[10px] text-charcoal-muted font-medium">{item.hourLabel}</div>
-                <div className="font-serif font-bold text-forest text-sm mt-0.5">
-                  {item.hourly_cpcb_subindex_proxy ?? item.us_aqi}
-                </div>
-                <div className="text-[9px] text-charcoal-muted font-mono">
-                  {item.pm2_5} µg
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Methodology & Limitations Modal */}
-      {showMethodologyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-charcoal/60 backdrop-blur-sm">
-          <div className="bg-white border border-sage/30 rounded-2xl p-6 sm:p-8 max-w-xl w-full shadow-editorial-lg">
-            <h3 
-              className="text-xl font-bold text-forest font-serif mb-2"
-              style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
-            >
-              Scientific CPCB Methodology & Model Data Limitations
-            </h3>
-            <div className="space-y-3 text-xs text-charcoal-muted leading-relaxed my-4">
-              <p>
-                <strong>1. Rolling Averaging Periods:</strong> In strict compliance with Indian CPCB guidelines, sub-indices are never calculated from single hourly concentrations. PM2.5, PM10, NO₂, and SO₂ require <strong>24-hour rolling averages</strong>, whereas CO and O₃ require <strong>8-hour rolling averages</strong>.
-              </p>
-              <p>
-                <strong>2. Minimum Data Availability (16-Hour Rule):</strong> CPCB mandates at least 16 valid hourly measurements within a 24-hour period (66.7% completeness) to compute a valid 24h rolling average. Similarly, 8-hour averages require at least 6 valid hours (75%). If data availability falls below these thresholds, the sub-index is set to null.
-              </p>
-              <p>
-                <strong>3. Minimum Three-Pollutant Rule:</strong> An overall AQI can only be calculated if at least 3 criteria pollutants meet data sufficiency, of which at least one must be a particulate metric (PM2.5 or PM10).
-              </p>
-              <p>
-                <strong>4. Modelled Forecast vs Physical Station:</strong> The atmospheric data used here is assimilated from the Copernicus Atmosphere Monitoring Service (CAMS) high-resolution regional model (0.1° grid) via Open-Meteo. It represents modelled atmospheric simulations, not physical CPCB monitoring-station readings.
-              </p>
-              <p>
-                <strong>5. Refresh Semantics:</strong> Polling every 15 minutes checks for fresh API responses from Open-Meteo, whereas the underlying CAMS atmospheric chemistry simulations run on multi-hour schedules.
-              </p>
-              <p>
-                <strong>6. International Index Separation:</strong> US EPA AQI and European AQI (EAQI) are maintained as separate metrics under their respective national calculation algorithms.
-              </p>
-            </div>
-            <div className="flex justify-end pt-4 border-t border-ivory">
               <button
-                onClick={() => setShowMethodologyModal(false)}
-                className="px-4 py-2 rounded-lg bg-forest text-ivory text-xs font-semibold hover:bg-forest-700 transition-colors"
+                type="button"
+                onClick={() => setShowHeroDetails((v) => !v)}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-[#EAF1F4] transition-colors touch-manipulation"
               >
-                Understood
+                <span>{showHeroDetails ? 'Hide details' : 'View details'}</span>
+                {showHeroDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
             </div>
+
+            {/* Level 3 Optional Technical Details (Hidden by default until user asks) */}
+            {showHeroDetails && (
+              <div className="w-full max-w-xl p-3.5 rounded-2xl bg-[#04222C]/70 backdrop-blur-md border border-white/15 text-xs text-[#EAF1F4] grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-left">
+                <div>
+                  <span className="text-[10px] uppercase tracking-wider text-[#B9CFD7] block">PM2.5</span>
+                  <strong className="font-mono">{current.pm2_5 != null ? `${Math.round(current.pm2_5)} µg/m³` : 'Unavailable'}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase tracking-wider text-[#B9CFD7] block">PM10</span>
+                  <strong className="font-mono">{current.pm10 != null ? `${Math.round(current.pm10)} µg/m³` : 'Unavailable'}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase tracking-wider text-[#B9CFD7] block">Wind &amp; Humidity</span>
+                  <strong className="font-mono">
+                    {current.wind_speed_10m != null ? `${Math.round(current.wind_speed_10m)} km/h` : '—'} • {current.humidity != null ? `${Math.round(current.humidity)}%` : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase tracking-wider text-[#B9CFD7] block">Primary Driver</span>
+                  <strong className="font-mono">{cpcbResult?.dominantPollutantName || 'Available Telemetry'}</strong>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-[10px] uppercase tracking-wider text-[#B9CFD7] block">Standard &amp; Source</span>
+                  <strong className="font-mono text-[11px]">
+                    CPCB NAQI • {liveData?.airQualityProvider || 'WAQI & Open-Meteo'}
+                  </strong>
+                </div>
+              </div>
+            )}
           </div>
         </div>
-      )}
+
+        {/* 3. Subtle Bottom Saved Places Switcher */}
+        {preferences.savedPlaces.length > 0 && (
+          <div className="relative z-10 pt-4 border-t border-white/15 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-[#B9CFD7] mr-1">
+                Saved Places:
+              </span>
+              {preferences.savedPlaces.map((place) => {
+                const isSelected = activeLocation.name === place.name;
+                return (
+                  <button
+                    key={place.id}
+                    type="button"
+                    onClick={() => handleSelectSavedPlace(place)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all touch-manipulation ${
+                      isSelected
+                        ? 'bg-[#F8FAFB] text-[#073B4C] font-bold shadow-sm'
+                        : 'bg-white/12 text-[#EAF1F4] hover:bg-white/20 border border-white/15'
+                    }`}
+                  >
+                    {place.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => (onNavigateToExplore ? onNavigateToExplore() : onNavigateToLive())}
+              className="text-xs font-semibold text-[#EAF1F4] hover:text-white underline underline-offset-4 touch-manipulation"
+            >
+              Discover Places →
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Quiet 5-Destination Quick-Launch Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <button
+          type="button"
+          onClick={() => (onNavigateToExplore ? onNavigateToExplore() : onNavigateToLive())}
+          className="p-3.5 rounded-2xl bg-white border border-teal-blueGrey/40 hover:border-teal-atmospheric shadow-nature-sm text-left flex items-center gap-3 transition-all group touch-manipulation"
+        >
+          <div className="w-10 h-10 rounded-xl bg-teal-mist text-teal-deep flex items-center justify-center flex-shrink-0 group-hover:bg-teal-deep group-hover:text-white transition-colors">
+            <Compass className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-teal-deep truncate">Explore</div>
+            <div className="text-[11px] text-teal-storm truncate">Discover places</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => (onNavigateToHealth ? onNavigateToHealth() : onNavigateToAI())}
+          className="p-3.5 rounded-2xl bg-white border border-teal-blueGrey/40 hover:border-teal-atmospheric shadow-nature-sm text-left flex items-center gap-3 transition-all group touch-manipulation"
+        >
+          <div className="w-10 h-10 rounded-xl bg-teal-mist text-teal-deep flex items-center justify-center flex-shrink-0 group-hover:bg-teal-deep group-hover:text-white transition-colors">
+            <HeartPulse className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-teal-deep truncate">Health Advisory</div>
+            <div className="text-[11px] text-teal-storm truncate">Activity guidance</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => (onNavigateToRoutes ? onNavigateToRoutes() : onNavigateToLive())}
+          className="p-3.5 rounded-2xl bg-white border border-teal-blueGrey/40 hover:border-teal-atmospheric shadow-nature-sm text-left flex items-center gap-3 transition-all group touch-manipulation"
+        >
+          <div className="w-10 h-10 rounded-xl bg-teal-mist text-teal-deep flex items-center justify-center flex-shrink-0 group-hover:bg-teal-deep group-hover:text-white transition-colors">
+            <Navigation className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-teal-deep truncate">Routes</div>
+            <div className="text-[11px] text-teal-storm truncate">Compare paths</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => (onNavigateToAlerts ? onNavigateToAlerts() : onNavigateToAI())}
+          className="p-3.5 rounded-2xl bg-white border border-teal-blueGrey/40 hover:border-teal-atmospheric shadow-nature-sm text-left flex items-center gap-3 transition-all group touch-manipulation"
+        >
+          <div className="w-10 h-10 rounded-xl bg-teal-mist text-teal-deep flex items-center justify-center flex-shrink-0 group-hover:bg-teal-deep group-hover:text-white transition-colors">
+            <BellRing className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-teal-deep truncate">Smart Alerts</div>
+            <div className="text-[11px] text-teal-storm truncate">Alarms &amp; prep</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateToAI()}
+          className="p-3.5 rounded-2xl bg-white border border-teal-blueGrey/40 hover:border-teal-atmospheric shadow-nature-sm text-left flex items-center gap-3 transition-all group touch-manipulation col-span-2 sm:col-span-1"
+        >
+          <div className="w-10 h-10 rounded-xl bg-teal-mist text-teal-deep flex items-center justify-center flex-shrink-0 group-hover:bg-teal-deep group-hover:text-white transition-colors">
+            <Sparkles className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-teal-deep truncate">Vayu AI</div>
+            <div className="text-[11px] text-teal-storm truncate">Ask anything</div>
+          </div>
+        </button>
+      </div>
+
+      {/* Customize Saved Places Modal */}
+      <CustomizeHomeModal
+        isOpen={showCustomizeModal}
+        onClose={() => setShowCustomizeModal(false)}
+        preferences={preferences}
+        onPreferencesChange={onPreferencesChange}
+      />
     </div>
   );
 };

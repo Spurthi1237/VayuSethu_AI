@@ -9,7 +9,7 @@ import { calculateScientificCPCBAQI, getCPCBNAQICategory } from '../utils/cpcbAq
 import { getAQIMeta } from '../utils/aqiUtils';
 
 export function getWaqiToken(): string {
-  return import.meta.env.VITE_WAQI_TOKEN || '14db3dcbbfa6f8130a7fefdf7a57d5bf3932e7ed';
+  return import.meta.env.VITE_WAQI_TOKEN || '';
 }
 
 export interface WaqiBoundsStation {
@@ -55,6 +55,7 @@ function cleanStationName(rawName: string): { name: string; landmark: string; zo
  */
 export async function fetchWaqiBengaluruStations(): Promise<StationData[]> {
   const token = getWaqiToken();
+  if (!token) return [];
   const url = `https://api.waqi.info/v2/map/bounds?latlng=12.75,77.40,13.18,77.80&token=${token}`;
 
   try {
